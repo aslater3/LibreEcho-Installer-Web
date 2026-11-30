@@ -20,7 +20,7 @@ import {
 } from "./release.js";
 import { STAGES, StageError, RecoveryStopped, RecoverySerialMismatch, InstalledLibreEchoFound, probeInstalledLibreEcho, MANUAL_RECOVERY_STEPS, createMutex, validateRecoverySession, readFastbootIdentity, assessIdentity, submitUnlockPayload, readKaeruHeader, verifyKaeruChain, rebootAndWait, RECOVERY_TIMEOUT_MS, RECOVERY_POLL_INTERVAL_MS } from "./stages.js";
 import { DIRECT_PROTOCOL, DIRECT_INCOMING_DIR, prepareDirectInstall, pushDirectControl, pushDirectPayloads, runDirectPhase, inspectDirectTransaction } from "./direct-install.js";
-import { payloadForProfile, isBuildDescription, supportedProductNames, targetHardwareAccepted } from "./profiles.js";
+import { payloadForProfile, isBuildDescription, requiresConvertedFastboot, supportedProductNames, targetHardwareAccepted, webInstallerRefusal } from "./profiles.js";
 import {
   installableBoards,
   profileForBoard,
@@ -706,10 +706,13 @@ export async function fetchBundleAutomatically({ mirrorBase = null, reuse = fals
   if (!release) return false;
   const chosenBoard = board ?? state.board ?? "radar_puffin";
   const chosenProfile = profileForBoard(chosenBoard);
-  // Name the acceptance gate for a board that exists but is not offered; a
-  // forged board or a hand-set state.board never reaches a download.
-  if (chosenProfile && !targetHardwareAccepted(chosenProfile)) {
-    showDownloadError(hardwareAcceptanceError(chosenProfile));
+  // Name the route for a board that exists but is not offered; a forged board
+  // or a hand-set state.board never reaches a download. CLI-only comes first
+  // because no acceptance result can make this page take the backup.
+  const refusal = webInstallerRefusal(chosenProfile)
+    ?? (chosenProfile && !targetHardwareAccepted(chosenProfile) ? hardwareAcceptanceError(chosenProfile) : null);
+  if (refusal) {
+    showDownloadError(refusal);
     return false;
   }
   if (!isInstallableBoard(chosenBoard)) {
@@ -2357,6 +2360,11 @@ function amonetRequirement() {
   const assessment = assessIdentity(identity, { ok() {}, warn() {} },
     { selectedBoard: state.target?.board ?? state.bundleBoard ?? null });
   if (assessment.findings.length) return { mode: "blocked", message: `Install blocked: ${assessment.findings[0]}. No unlock archive can resolve this automatically.` };
+  // Lidar has no Amonet stage at all. The identity gate already proved its
+  // Kaeru build; there is no archive to offer and no boot-chain write to make.
+  if (requiresConvertedFastboot(identity.profile)) {
+    return { mode: "skip", message: `${identity.profile.marketing} is already Kaeru fastboot. It has no Amonet stage, so no unlock payload is needed or sent.` };
+  }
   if (acceptedRecoveryFor(identity.serialRaw)) return { mode: "skip", message: "Same-device TWRP and Kaeru header verified — no Amonet unlock ZIP needed." };
   // A recovery-entered device is unlocked by construction: it was only accepted
   // because an intact Kaeru LK header is already in expdb. Offering an unlock ZIP
@@ -2442,8 +2450,10 @@ export function unmetPrerequisites() {
     unmet.push(`Release board mismatch: the selected build is for ${state.target?.board ?? state.bundleBoard}, this device is ${board}.`);
   }
   const targetProfile = state.target ? profileForBoard(state.target.board) : null;
-  if (targetProfile && !targetHardwareAccepted(targetProfile)) {
-    unmet.push(`${hardwareAcceptanceError(targetProfile)}, so no device write is allowed.`);
+  if (targetProfile) {
+    const refusal = webInstallerRefusal(targetProfile);
+    if (refusal) unmet.push(`${refusal} No device write is allowed.`);
+    else if (!targetHardwareAccepted(targetProfile)) unmet.push(`${hardwareAcceptanceError(targetProfile)}, so no device write is allowed.`);
   }
   if (state.bundleReady && !state.bundleHardwareAccepted) {
     unmet.push("This build is not marked hardware-accepted, so no device write is allowed.");
@@ -2700,8 +2710,10 @@ function installReadinessReason() {
   // Selection already drops unaccepted boards, so this can only fire if state
   // was assembled outside the normal flow; it still refuses to install.
   const targetProfile = state.target ? profileForBoard(state.target.board) : null;
-  if (targetProfile && !targetHardwareAccepted(targetProfile)) {
-    return hardwareAcceptanceError(targetProfile);
+  if (targetProfile) {
+    const refusal = webInstallerRefusal(targetProfile);
+    if (refusal) return refusal;
+    if (!targetHardwareAccepted(targetProfile)) return hardwareAcceptanceError(targetProfile);
   }
   if (!state.bundleHardwareAccepted) return "this build is not marked hardware-accepted";
   if (state.installProtocol !== DIRECT_PROTOCOL) return "this release does not publish direct-userdata protocol v2 metadata";

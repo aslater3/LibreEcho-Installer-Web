@@ -24,7 +24,8 @@ import { sha256Blob, sha256Bytes } from "./sha256.js";
 import { parseCacheFreeBytes, StageError, RecoveryStopped } from "./stages.js";
 import { readZipMember } from "./amonet.js";
 import { verifyEd25519Signature } from "./signature.js";
-import { PROTOCOL_DIRECT, recoveryMembersForTarget } from "./targets.js";
+import { PROTOCOL_DIRECT, profileForBoard, recoveryMembersForTarget } from "./targets.js";
+import { webInstallerRefusal } from "./profiles.js";
 
 export const DIRECT_PROTOCOL = PROTOCOL_DIRECT;
 export const DIRECT_STATE_DIR = "/cache/libreecho-direct";
@@ -77,6 +78,11 @@ export function directPhaseCommand({ phase, dryRun = false, bundleManifestSha256
   }
   requireShellToken(target, "target");
   requireShellToken(release, "release");
+  // The stage plan is the browser's install route. A CLI-only target needs a
+  // host-side BOOT0 backup and restore drill before the first write, so refuse
+  // to build its plan here instead of letting it reach a recovery phase.
+  const refusal = webInstallerRefusal(profileForBoard(target));
+  if (refusal) throw new StageError("install", refusal);
   const args = [
     `/sbin/sh ${helperPath}`,
     "--protocol 2",
