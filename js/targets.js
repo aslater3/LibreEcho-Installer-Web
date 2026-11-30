@@ -14,6 +14,7 @@
 
 import {
   PROFILES,
+  isPostFastbootInstaller,
   normalBundleMembers,
   recoveryBundleMembers,
   targetHardwareAccepted,
@@ -54,7 +55,7 @@ const PROFILE_BY_BOARD = new Map(PROFILES.map((profile) => [profile.board, profi
  * (an operator may plug one in and needs the refusal to name it).
  */
 export function installableBoards() {
-  return PROFILES.filter(targetHardwareAccepted).map((profile) => ({
+  return PROFILES.filter((profile) => targetHardwareAccepted(profile)).map((profile) => ({
     board: profile.board,
     product: profile.product,
     marketing: profile.marketing,
@@ -95,14 +96,18 @@ export function releaseDeclaresTargets(release) {
 
 /**
  * The boards a release can offer, decided only from the verified GitHub asset
- * listing: a combined release offers boards with a recovery inventory; a legacy release
- * (no targets.json asset) offers only Radar. This decides what the UI *shows*;
- * the authoritative target set is still resolved from the fetched descriptor.
+ * listing: a combined release offers an accepted board that publishes the
+ * inventory its install route consumes (a recovery inventory, or a normal
+ * inventory for the fastboot boot-slot route); a legacy release (no targets.json
+ * asset) offers only Radar. This decides what the UI *shows*; the authoritative
+ * target set is still resolved from the fetched descriptor.
  */
 export function offeredBoards(release) {
   return releaseDeclaresTargets(release)
     ? PROFILES.filter(profile => targetHardwareAccepted(profile)
-        && release.assets.some(asset => asset.name === `libreecho-${release.tag}-${profile.slug}-TWRPINSTALL-SHA256SUMS`)).map(profile => profile.board)
+        && release.assets.some(asset => asset.name === (isPostFastbootInstaller(profile)
+          ? `libreecho-${release.tag}-${profile.slug}-SHA256SUMS`
+          : `libreecho-${release.tag}-${profile.slug}-TWRPINSTALL-SHA256SUMS`))).map(profile => profile.board)
     : ["radar_puffin"];
 }
 
@@ -242,8 +247,20 @@ export function normalMembersForTarget(target) {
   return normalBundleMembers(target.prefix, { verification: !target.stable });
 }
 
+/**
+ * The files a post-fastboot boot-slot install consumes. The page verifies the
+ * normal inventory and reads the boot image from it; it never fetches the
+ * recovery bundle, OTA payload or feature assets.
+ */
+export function postFastbootMembersForTarget(target) {
+  return [`${target.prefix}-boot.img`, `${target.prefix}-build.json`];
+}
+
 /** Every member a target needs, grouped by the inventory that must list it. */
 export function requiredMembersForTarget(target) {
+  if (isPostFastbootInstaller(profileForBoard(target?.board))) {
+    return { normal: postFastbootMembersForTarget(target), recovery: [] };
+  }
   return { normal: normalMembersForTarget(target), recovery: recoveryMembersForTarget(target) };
 }
 

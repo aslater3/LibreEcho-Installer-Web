@@ -30,6 +30,56 @@ export function targetHardwareAccepted(profile) {
   return profile?.hardwareAccepted === true;
 }
 
+/**
+ * How a target's boot chain is made writable. `amonet-payload` is the Radar and
+ * Biscuit route: a pinned community fastbrick is submitted to `brick`. Lidar is
+ * already converted to Kaeru fastboot, so it has no Amonet stage and one is
+ * never invented for it.
+ */
+export const PIN_RULE_AMONET_PAYLOAD = "amonet-payload";
+export const PIN_RULE_ALREADY_CONVERTED = "already-converted";
+
+/**
+ * Where a target is installed from. `web` is this page; `cli-only` targets need
+ * host tools the browser cannot run (a BOOT0 backup and a restore drill), so
+ * the page names the command-line installer and never builds a plan for them.
+ */
+export const INSTALLER_ROUTE_WEB = "web";
+export const INSTALLER_ROUTE_CLI_ONLY = "cli-only";
+
+/** The pin gate a profile declares; absent means the Amonet fastbrick route. */
+export function pinRuleFor(profile) {
+  return profile?.pinRule ?? PIN_RULE_AMONET_PAYLOAD;
+}
+
+/** True when the target must already be Kaeru fastboot and takes no Amonet payload. */
+export function requiresConvertedFastboot(profile) {
+  return pinRuleFor(profile) === PIN_RULE_ALREADY_CONVERTED;
+}
+
+/** The installer route a profile declares; absent means this web installer. */
+export function installerRouteFor(profile) {
+  return profile?.installerRoute ?? INSTALLER_ROUTE_WEB;
+}
+
+/** True when only the command-line installer may install this target. */
+export function isCliOnlyInstaller(profile) {
+  return installerRouteFor(profile) === INSTALLER_ROUTE_CLI_ONLY;
+}
+
+/**
+ * Why this page will not install a CLI-only target, or null when it may.
+ * The pointer is part of the refusal: leaving the operator with a hidden board
+ * and no route would be a dead end.
+ */
+export function webInstallerRefusal(profile) {
+  if (!profile || !isCliOnlyInstaller(profile)) return null;
+  return `${profile.marketing} installs only with the LibreEcho command-line installer `
+    + '(`./run-one-shot.sh "$TAG" --target lidar --build-lidar-chain --accept-unaccepted-target`): '
+    + "the required BOOT0 backup and restore drill need host tools this page cannot run, "
+    + "so no browser install plan is built for it.";
+}
+
 /** The fastboot products this installer recognises, for refusal messages. */
 export function supportedProductNames() {
   return PROFILES.map((profile) => profile.product).join(", ");
@@ -45,6 +95,7 @@ export const PROFILES = [
     soc: "MediaTek MT8163V",
     libreEcho: "reference platform",
     hardwareAccepted: true,
+    installerRoute: INSTALLER_ROUTE_WEB,
     archive: { name: "amonet-radar-v1.0.0.zip", size: 58531162,
       sha256: "ecdb07bc05a508532e5ffed77121592d492b1a91572839e0f17545421f398f1a" },
     // Pinned community archives are fetched only from an operator-configured
@@ -74,6 +125,7 @@ export const PROFILES = [
     soc: "MediaTek MT8163V",
     libreEcho: "requires a Biscuit-targeted published build",
     hardwareAccepted: true,
+    installerRoute: INSTALLER_ROUTE_WEB,
     archive: { name: "amonet-biscuit-v2.0.0.zip", size: 55989416,
       sha256: "98297293701082bc7272efe077f941c56fc7b6e1f27ef6f2e93b6e4c6fc7b62d" },
     lkBuildMap: {
@@ -84,6 +136,51 @@ export const PROFILES = [
     fallbackPayload: { payload: "fastbrick.img", size: 114294816,
       sha256: "51947565f2ca1a7fc7c0cd4aa888c3e1bbaadb1b135454a720fff36bbeb2ff9e" },
     userdataContractSectors: [2137088, 2153472],
+  },
+  {
+    id: "lidar",
+    product: "LIDAR",
+    marketing: "Amazon Echo Plus 2nd Generation (2018)",
+    board: "lidar",
+    slug: "lidar",
+    soc: "MediaTek MT8167",
+    libreEcho: "requires a Lidar-targeted published build",
+    // `release/targets/lidar.json` keeps the board hardware-unaccepted while
+    // Lidar ships experimental, so the web installer must not offer or select
+    // it. Acceptance cannot lift the CLI-only route below: the backup and
+    // restore drill always need host tools.
+    hardwareAccepted: false,
+    installerRoute: INSTALLER_ROUTE_CLI_ONLY,
+    // Contract: LIDAR fastboot product, hw profile lidar@1, userdata 9647071
+    // sectors, boot_a/boot_b readback, already-converted pin rule, and an
+    // arm64 libreecho-ota-v3 plan.
+    // Lidar is already Kaeru fastboot, so it declares no archive, lkBuildMap or
+    // fallbackPayload: there is no Amonet payload to pin or send, and the
+    // identity gate refuses a LIDAR product that cannot name a Kaeru build.
+    pinRule: PIN_RULE_ALREADY_CONVERTED,
+    hwProfile: "lidar@1",
+    socId: "mt8167",
+    bootSlots: ["boot_a", "boot_b"],
+    otaPlan: {
+      schema: "libreecho-product-target-plan-v3",
+      format: "libreecho-ota-v3",
+      manifestVersion: 1,
+      board: "lidar",
+      soc: "mt8167",
+      architecture: "armv7",
+      kernelArch: "arm64",
+      imageProfile: "ota",
+      transactionType: "system",
+      serviceProfile: "production",
+      commitPolicy: "after-slot-confirm",
+      minimumUpdaterSchema: 3,
+      bootFilename: "boot.img",
+      bootSize: 16777216,
+      featureIds: ["airplay2", "tts", "wakeword", "stt", "assistant"],
+    },
+    // The reviewed Lidar GPT userdata size; the runtime rejects smaller sizes
+    // unless they match the legacy contract.
+    userdataContractSectors: [9647071],
   },
 ];
 
@@ -103,6 +200,10 @@ export function profileForProduct(product) {
  */
 export function payloadForProfile(profile, lkBuildDesc, { allowUnpinned = false } = {}) {
   if (!profile || !lkBuildDesc) return null;
+  // A converted target has no Amonet stage. No LK build, operator opt-in or
+  // declared default may select a payload for it, because sending one would
+  // write the boot chain this installer must never touch.
+  if (requiresConvertedFastboot(profile)) return null;
   const build = String(lkBuildDesc).trim();
   const exact = Object.hasOwn(profile.lkBuildMap, build) ? profile.lkBuildMap[build] : null;
   if (exact) return { ...exact, build, matched: "exact" };
@@ -127,7 +228,7 @@ export function isBuildDescription(value) {
 /** Recognises the fastbrick payload from a filename the operator supplied. */
 export function payloadNameCandidates(profile) {
   if (!profile) return [];
-  const names = Object.values(profile.lkBuildMap).map((entry) => entry.payload);
+  const names = Object.values(profile.lkBuildMap ?? {}).map((entry) => entry.payload);
   if (profile.fallbackPayload) names.push(profile.fallbackPayload.payload);
   return [...new Set(names)];
 }
