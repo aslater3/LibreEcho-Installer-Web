@@ -9,9 +9,12 @@
 // Nothing in this file claims a device is compatible: the installer reads the
 // device and compares it with what is declared here, and stops on a mismatch.
 
+import { assetPrefix, isStableReleaseTag } from "./tags.js";
+
 export const SUPPORTED_RELEASES = {
-  // Asset layout is shared by every radar-puffin release; the tag is the identity.
-  tagPattern: /^radar-puffin-(v\d+\.\d+\.\d+)$/,
+  // Asset layout is shared by every release; the tag is the identity. Both the
+  // radar-puffin-* and the product-neutral libreecho-* stable tags are accepted.
+  tagPattern: /^(?:radar-puffin|libreecho)-(v\d+\.\d+\.\d+)$/,
 };
 
 export const PROFILES = [
@@ -152,9 +155,9 @@ export function recoveryBundleMembers({ legacy = false, slug = "radar-puffin" } 
  * satisfies this list. Kept for the legacy layout and its compatibility tests.
  */
 export function requiredBundleMembers(tag) {
-  const prefix = `libreecho-${tag}`;
+  const prefix = assetPrefix(tag);
   return [
-    ...normalBundleMembers(prefix, { verification: !/^radar-puffin-v\d+\.\d+\.\d+$/.test(String(tag)) }),
+    ...normalBundleMembers(prefix, { verification: !isStableReleaseTag(tag) }),
     `${prefix}-SHA256SUMS`,
     `${prefix}-TWRPINSTALL-SHA256SUMS`,
     ...recoveryBundleMembers({ legacy: true }),

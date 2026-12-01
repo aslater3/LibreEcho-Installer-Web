@@ -24,6 +24,9 @@
 // the install because the operator-supplied bundle path is always available.
 
 import { sha256Blob, sha256Bytes } from "./sha256.js";
+import { TAG_PATTERN, assetPrefix } from "./tags.js";
+
+export { assetPrefix };
 
 export const DEFAULT_REPOSITORY = "aslater3/LibreEcho";
 
@@ -49,7 +52,6 @@ function defaultAmonetMirror(explicitMirror) {
   return base ? `${base}/amonet` : "";
 }
 
-const TAG_PATTERN = /^radar-puffin-(?<kind>v\d+\.\d+\.\d+|nightly-[0-9a-f-]+|build-[0-9a-f-]+)$/;
 
 export function installerConfig() {
   const global = typeof window !== "undefined" ? window.LIBREECHO_INSTALLER_CONFIG ?? {} : {};
@@ -93,9 +95,6 @@ export function releasePageUrl(tag, repository = DEFAULT_REPOSITORY) {
   return `https://github.com/${repository}/releases/tag/${encodeURIComponent(tag)}`;
 }
 
-export function assetPrefix(tag) {
-  return `libreecho-${tag}`;
-}
 
 export async function fetchReleaseIndex(repository = DEFAULT_REPOSITORY) {
   const response = await fetch(`https://api.github.com/repos/${repository}/releases?per_page=30`, {

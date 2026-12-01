@@ -6,6 +6,7 @@
 // it verified, and a failed stage stops the run.
 
 import { Terminal } from "./terminal.js";
+import { isReleaseTag } from "./tags.js";
 import { webusbSupport, describeUsbDevice, requestRecoveryDevice, recoveryChooserFilters, maskSerial } from "./device.js";
 import { protocolSupport, openFastboot, openAdb, grantedAdbDevices, RECOVERY_NOT_FASTBOOT_CODE } from "./transports.js";
 import {
@@ -2888,7 +2889,7 @@ export async function runInstall({ dryRun = false, recovery = {} } = {}) {
     const boardMismatch = !profile
       || (knownBoard
         ? profile.board !== knownBoard
-        : (legacyRadarOnly && release.tag.startsWith("radar-puffin-") && profile.board !== "radar_puffin"));
+        : (legacyRadarOnly && (release.tag.startsWith("radar-puffin-") || isReleaseTag(release.tag)) && profile.board !== "radar_puffin"));
     const blockReason = boardMismatch
       ? `release board mismatch: ${release.tag} is not a qualified ${profile?.board ?? "unknown"} image`
       : profile.id === "biscuit" && knownBoard !== "biscuit"

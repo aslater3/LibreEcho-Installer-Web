@@ -12,7 +12,7 @@ headers), so it fetches them from `https://dl.libreecho.org/<tag>/<asset>`.
 The Worker serves `<tag>/<asset>` from R2 when present (`X-LibreEcho-Source: r2`)
 and otherwise passes the request through to the GitHub release
 (`X-LibreEcho-Source: github`), adding CORS only for the installer origins. It
-accepts GET/HEAD/OPTIONS for `radar-puffin-*` tags and `libreecho-*` names only,
+accepts GET/HEAD/OPTIONS for `radar-puffin-*` and `libreecho-*` tags only,
 and has logs disabled.
 
 It also serves the dashboard's LibreEcho News feed: `/news/news-v1.json` proxies
@@ -27,7 +27,7 @@ download against `SHA256SUMS` before upload.
 ## Sync job
 
 Runs every 3 hours and on demand (optionally for one tag). It keeps the newest 3
-`radar-puffin-*` releases plus the newest stable `vX.Y.Z`, deletes other tags
+`radar-puffin-*` and `libreecho-*` releases plus the newest stable `vX.Y.Z`, deletes other tags
 from the bucket, and fails if the bucket exceeds 9 GiB (the free tier is 10 GB).
 A release counts as mirrored once its `.mirror-complete` marker exists, so an
 interrupted upload is retried.
