@@ -2771,7 +2771,13 @@ export function refreshControls() {
   renderPrerequisites();
   if (state.identity) renderDevicePanel(state.identity, assessIdentity(state.identity, undefined,
     { selectedBoard: state.target?.board ?? state.bundleBoard ?? null }));
-  if (dom.buttons.download) dom.buttons.download.disabled = busy || !state.release || !state.board;
+  if (dom.buttons.download) {
+    // The download is the first write-shaped affordance for a CLI-only device:
+    // stop it here as well as in installReadinessReason, so a recognised Lidar
+    // never fetches a browser bundle it cannot install.
+    dom.buttons.download.disabled = busy || !state.release || !state.board
+      || Boolean(webInstallerRefusal(state.identity?.profile));
+  }
   dom.buttons.dryRun.disabled = running;
   dom.buttons.verifyBundle.disabled = running;
   dom.bundleInput.disabled = running;
