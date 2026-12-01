@@ -63,7 +63,7 @@ jobs:
           import json, os, re
           rel = [r for r in json.load(open("releases.json"))
                  if not r["draft"] and r["assets"]
-                 and re.fullmatch(r"radar-puffin-(v\d+\.\d+\.\d+|nightly-[0-9a-f-]+|build-[0-9a-f-]+)", r["tag_name"])]
+                 and re.fullmatch(r"(?:radar-puffin|libreecho)-(v\d+\.\d+\.\d+|nightly-[0-9a-f-]+|build-[0-9a-f-]+)", r["tag_name"])]
           rel.sort(key=lambda r: r["published_at"] or "", reverse=True)
           ver = lambda t: tuple(int(x) for x in re.search(r"-v(\d+)\.(\d+)\.(\d+)$", t).groups())
           min_stable = tuple(int(x) for x in os.environ["MIN_STABLE"].split("."))
