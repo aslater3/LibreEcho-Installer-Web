@@ -2444,16 +2444,24 @@ export function unmetPrerequisites() {
       for (const finding of assessment.findings) unmet.push(`Device check: ${finding}`);
     }
   }
-  if (!state.bundleReady) unmet.push("Download and verify the complete published build, including both checksum inventories.");
-  const board = state.identity?.profile?.board ?? null;
-  if (board && state.release && (state.target?.board ?? state.bundleBoard) !== board) {
+  // A detected profile can declare a route that never resolves a target at all
+  // (targetForBoard refuses it), so state.target is null exactly when the
+  // operator most needs the route named. Read it from the device first, then
+  // keep the target check below as defence for hand-assembled state.
+  const detectedProfile = state.identity?.profile ?? null;
+  const detectedRefusal = webInstallerRefusal(detectedProfile);
+  if (detectedRefusal) unmet.push(`${detectedRefusal} No device write is allowed.`);
+  if (!state.bundleReady && !detectedRefusal) unmet.push("Download and verify the complete published build, including both checksum inventories.");
+  const board = detectedProfile?.board ?? null;
+  if (!detectedRefusal && board && state.release && (state.target?.board ?? state.bundleBoard) !== board) {
     unmet.push(`Release board mismatch: the selected build is for ${state.target?.board ?? state.bundleBoard}, this device is ${board}.`);
   }
   const targetProfile = state.target ? profileForBoard(state.target.board) : null;
   if (targetProfile) {
     const refusal = webInstallerRefusal(targetProfile);
-    if (refusal) unmet.push(`${refusal} No device write is allowed.`);
-    else if (!targetHardwareAccepted(targetProfile)) unmet.push(`${hardwareAcceptanceError(targetProfile)}, so no device write is allowed.`);
+    if (refusal) {
+      if (!detectedRefusal) unmet.push(`${refusal} No device write is allowed.`);
+    } else if (!targetHardwareAccepted(targetProfile)) unmet.push(`${hardwareAcceptanceError(targetProfile)}, so no device write is allowed.`);
   }
   if (state.bundleReady && !state.bundleHardwareAccepted) {
     unmet.push("This build is not marked hardware-accepted, so no device write is allowed.");
@@ -2699,6 +2707,12 @@ export async function loadPayload(file) {
 // Protocol, hardware-acceptance and same-device recovery checks remain separate.
 function installReadinessReason() {
   if (!state.identity) return "query the device in fastboot first";
+  // The route belongs to the profile the device reported, not to a target that
+  // may never be resolved: targetForBoard refuses a CLI-only board outright, so
+  // waiting for state.target would answer with a download or board-mismatch
+  // message after the download gate instead of the command-line route.
+  const detectedRefusal = webInstallerRefusal(state.identity.profile);
+  if (detectedRefusal) return detectedRefusal;
   const assessment = assessIdentity(state.identity, undefined,
     { selectedBoard: state.target?.board ?? state.bundleBoard ?? null });
   if (assessment.findings.length) return assessment.findings[0];
