@@ -114,6 +114,8 @@ test('a detected Lidar surfaces the command-line route before any target resolve
     'a recognised Lidar got generic download guidance');
   assert.doesNotMatch(readinessText(), /release board mismatch/i,
     'a recognised Lidar got generic board-mismatch guidance');
+  assert.equal(elements.get('btn-download').disabled, true,
+    'a recognised Lidar was offered the browser download');
 
   const unmet = prerequisiteText();
   assert.match(unmet, LIDAR_CLI_REFUSAL, 'the prerequisite list did not name the command-line installer');
@@ -161,6 +163,8 @@ test('an accepted existing target keeps its verified readiness', () => {
   assert.equal(readinessText(),
     'Published build verified for this device. Recovery is checked before any install write.');
   assert.equal(prerequisiteText(), '');
+  assert.equal(elements.get('btn-download').disabled, false,
+    'an accepted device lost its download affordance');
 });
 
 test('no identity is handled safely and the target still refuses a CLI-only board', () => {
