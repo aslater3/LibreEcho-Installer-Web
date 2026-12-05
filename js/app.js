@@ -18,9 +18,9 @@ import {
   releasePageUrl,
   amonetArchiveUrl,
 } from "./release.js";
-import { STAGES, StageError, RecoveryStopped, RecoverySerialMismatch, InstalledLibreEchoFound, probeInstalledLibreEcho, MANUAL_RECOVERY_STEPS, createMutex, validateRecoverySession, readFastbootIdentity, assessIdentity, submitUnlockPayload, readKaeruHeader, verifyKaeruChain, rebootAndWait, RECOVERY_TIMEOUT_MS, RECOVERY_POLL_INTERVAL_MS } from "./stages.js";
+import { STAGES, StageError, RecoveryStopped, RecoverySerialMismatch, InstalledLibreEchoFound, probeInstalledLibreEcho, MANUAL_RECOVERY_STEPS, createMutex, validateRecoverySession, readFastbootIdentity, assessIdentity, submitUnlockPayload, readKaeruHeader, verifyKaeruChain, rebootAndWait, buildBootSlotPlan, flashBootSlots, RECOVERY_TIMEOUT_MS, RECOVERY_POLL_INTERVAL_MS } from "./stages.js";
 import { DIRECT_PROTOCOL, DIRECT_INCOMING_DIR, prepareDirectInstall, pushDirectControl, pushDirectPayloads, runDirectPhase, inspectDirectTransaction } from "./direct-install.js";
-import { payloadForProfile, isBuildDescription, requiresConvertedFastboot, supportedProductNames, targetHardwareAccepted, webInstallerRefusal } from "./profiles.js";
+import { payloadForProfile, isBuildDescription, requiresConvertedFastboot, isPostFastbootInstaller, kaeruVersionRefusal, recoveryProductNames, supportedProductNames, targetHardwareAccepted } from "./profiles.js";
 import {
   installableBoards,
   profileForBoard,
@@ -142,6 +142,7 @@ export const state = {
   bundleBoard: null,
   bundleHardwareAccepted: false,
   installProtocol: null,
+  fastbootBootImage: null,
   directRelease: null,
   directHelper: null,
   directManifestText: null,
@@ -706,13 +707,10 @@ export async function fetchBundleAutomatically({ mirrorBase = null, reuse = fals
   if (!release) return false;
   const chosenBoard = board ?? state.board ?? "radar_puffin";
   const chosenProfile = profileForBoard(chosenBoard);
-  // Name the route for a board that exists but is not offered; a forged board
-  // or a hand-set state.board never reaches a download. CLI-only comes first
-  // because no acceptance result can make this page take the backup.
-  const refusal = webInstallerRefusal(chosenProfile)
-    ?? (chosenProfile && !targetHardwareAccepted(chosenProfile) ? hardwareAcceptanceError(chosenProfile) : null);
-  if (refusal) {
-    showDownloadError(refusal);
+  // Name the acceptance gate for a board that exists but is not offered; a
+  // forged board or a hand-set state.board never reaches a download.
+  if (chosenProfile && !targetHardwareAccepted(chosenProfile)) {
+    showDownloadError(hardwareAcceptanceError(chosenProfile));
     return false;
   }
   if (!isInstallableBoard(chosenBoard)) {
@@ -920,6 +918,7 @@ export async function verifyBundle(fileList, { automatic = false, target = null 
   state.files = new Map();
   state.sums = null;
   state.installProtocol = null;
+  state.fastbootBootImage = null;
   state.directRelease = null;
   state.directHelper = null;
   state.directManifestText = null;
@@ -965,12 +964,15 @@ export async function verifyBundle(fileList, { automatic = false, target = null 
       if (actual !== asset.digest.slice(7)) throw new Error(`${name}: checksum inventory digest mismatch against GitHub's record`);
       return parseSums(await file.text());
     };
+    const postFastboot = isPostFastbootInstaller(profileForBoard(resolved.board));
     const normal = await readPinnedInventory(normalName);
     const recovery = new Map();
-    for (const name of recoveryNames) {
-      for (const [entry, expected] of await readPinnedInventory(name)) {
-        if (recovery.has(entry) && recovery.get(entry) !== expected) throw new Error(`${entry}: conflicting checksum inventories`);
-        recovery.set(entry, expected);
+    if (!postFastboot) {
+      for (const name of recoveryNames) {
+        for (const [entry, expected] of await readPinnedInventory(name)) {
+          if (recovery.has(entry) && recovery.get(entry) !== expected) throw new Error(`${entry}: conflicting checksum inventories`);
+          recovery.set(entry, expected);
+        }
       }
     }
     const required = requiredMembersForTarget(resolved);
@@ -999,36 +1001,51 @@ export async function verifyBundle(fileList, { automatic = false, target = null 
     if (result.failed.length || result.missing.length) {
       throw new Error(`not complete: ${result.failed.length} file(s) did not match, ${result.missing.length} missing`);
     }
-    const manifestName = recoveryManifestNameForTarget(resolved);
-    const manifest = result.byName.get(manifestName);
-    if (!manifest) throw new Error(`the recovery bundle manifest (${manifestName}) is missing`);
-    const parsedManifest = parseBundleManifest(await manifest.text(), resolved);
     const build = JSON.parse(await result.byName.get(`${resolved.prefix}-build.json`).text());
     if (!build.board || String(build.board).toLowerCase() !== resolved.board) {
       throw new Error(`the build metadata names ${build.board ?? "no board"}, not ${resolved.board}`);
     }
-    const metadata = await extractRecoveryMetadata(result.byName, { prefix: resolved.prefix, manifestName });
-    for (const [name, digest] of metadata.sums) {
-      if (sums.has(name)) throw new Error(`${name}: derived metadata collides with inventory`);
-      sums.set(name, digest);
-      result.byName.set(name, metadata.files.get(name));
-      result.checked.push({ name, sha256: digest, size: metadata.files.get(name).size });
-    }
-    // A protocol-2 release is fully verified on the computer here: every exact
-    // transfer role resolves to a verified blob, the byte total matches, the
-    // signed manifest verifies against the published key, and the bounded helper
-    // extracts from the verified ZIP. A protocol-less bundle is left as legacy
-    // for runInstall to refuse before unlock; a present-but-wrong protocol was
-    // already rejected by parseBundleManifest.
-    if (parsedManifest.protocol === DIRECT_PROTOCOL) {
-      const prepared = await prepareDirectInstall({ parsed: parsedManifest, files: result.byName, sums, target: resolved, manifestName });
-      state.installProtocol = DIRECT_PROTOCOL;
-      state.directRoles = prepared.roles;
-      state.directTransferTotal = prepared.transferBytesTotal;
-      state.directHelper = prepared.helper;
-      state.directManifestText = prepared.manifestText;
-      state.directManifestSha = prepared.manifestSha256;
-      state.directRelease = String(parsedManifest.fields.release ?? "");
+    if (postFastboot) {
+      // The fastboot boot-slot route consumes the verified boot image only. It
+      // never extracts the recovery helper, verifies a recovery bundle or reads
+      // OTA metadata, so a release without a TWRP bundle is still installable.
+      const bootName = `${resolved.prefix}-boot.img`;
+      const boot = result.byName.get(bootName);
+      if (!boot) throw new Error(`the verified build is missing ${bootName}`);
+      const bootBytes = new Uint8Array(await boot.arrayBuffer());
+      if (bootBytes.length === 0) throw new Error(`${bootName} is empty`);
+      const bootSha = await sha256OfBlob(boot);
+      if (sums.get(bootName) !== bootSha) throw new Error(`${bootName}: digest changed after verification`);
+      state.fastbootBootImage = { name: bootName, bytes: bootBytes, sha256: bootSha, size: bootBytes.length };
+      state.installProtocol = null;
+    } else {
+      const manifestName = recoveryManifestNameForTarget(resolved);
+      const manifest = result.byName.get(manifestName);
+      if (!manifest) throw new Error(`the recovery bundle manifest (${manifestName}) is missing`);
+      const parsedManifest = parseBundleManifest(await manifest.text(), resolved);
+      const metadata = await extractRecoveryMetadata(result.byName, { prefix: resolved.prefix, manifestName });
+      for (const [name, digest] of metadata.sums) {
+        if (sums.has(name)) throw new Error(`${name}: derived metadata collides with inventory`);
+        sums.set(name, digest);
+        result.byName.set(name, metadata.files.get(name));
+        result.checked.push({ name, sha256: digest, size: metadata.files.get(name).size });
+      }
+      // A protocol-2 release is fully verified on the computer here: every exact
+      // transfer role resolves to a verified blob, the byte total matches, the
+      // signed manifest verifies against the published key, and the bounded helper
+      // extracts from the verified ZIP. A protocol-less bundle is left as legacy
+      // for runInstall to refuse before unlock; a present-but-wrong protocol was
+      // already rejected by parseBundleManifest.
+      if (parsedManifest.protocol === DIRECT_PROTOCOL) {
+        const prepared = await prepareDirectInstall({ parsed: parsedManifest, files: result.byName, sums, target: resolved, manifestName });
+        state.installProtocol = DIRECT_PROTOCOL;
+        state.directRoles = prepared.roles;
+        state.directTransferTotal = prepared.transferBytesTotal;
+        state.directHelper = prepared.helper;
+        state.directManifestText = prepared.manifestText;
+        state.directManifestSha = prepared.manifestSha256;
+        state.directRelease = String(parsedManifest.fields.release ?? "");
+      }
     }
     if (state.release !== release || (automatic && (downloadController?.signal.aborted || state.downloadController !== downloadController))) throw new Error("build selection changed during checking");
     state.target = resolved;
@@ -1858,7 +1875,7 @@ export async function probeRecoveryEntry({ client, terminal } = {}) {
   const profile = recoveryProfileForBoard(device);
   if (!profile) {
     throw new StageError("recovery",
-      `recovery board ${device || "(empty)"} is not a LibreEcho target (only ${supportedProductNames()}); refusing to continue`);
+      `recovery board ${device || "(empty)"} is not a LibreEcho target (recovery is built for only ${recoveryProductNames()}); refusing to continue`);
   }
   // Both reads are required. readKaeruHeader pins expdb's geometry and returns
   // the 16-byte header every later write compares against; verifyKaeruChain is
@@ -2444,29 +2461,24 @@ export function unmetPrerequisites() {
       for (const finding of assessment.findings) unmet.push(`Device check: ${finding}`);
     }
   }
-  // A detected profile can declare a route that never resolves a target at all
-  // (targetForBoard refuses it), so state.target is null exactly when the
-  // operator most needs the route named. Read it from the device first, then
-  // keep the target check below as defence for hand-assembled state.
   const detectedProfile = state.identity?.profile ?? null;
-  const detectedRefusal = webInstallerRefusal(detectedProfile);
-  if (detectedRefusal) unmet.push(`${detectedRefusal} No device write is allowed.`);
-  if (!state.bundleReady && !detectedRefusal) unmet.push("Download and verify the complete published build, including both checksum inventories.");
+  if (!state.bundleReady) unmet.push("Download and verify the published build for this device.");
   const board = detectedProfile?.board ?? null;
-  if (!detectedRefusal && board && state.release && (state.target?.board ?? state.bundleBoard) !== board) {
+  if (board && state.release && (state.target?.board ?? state.bundleBoard) !== board) {
     unmet.push(`Release board mismatch: the selected build is for ${state.target?.board ?? state.bundleBoard}, this device is ${board}.`);
   }
   const targetProfile = state.target ? profileForBoard(state.target.board) : null;
-  if (targetProfile) {
-    const refusal = webInstallerRefusal(targetProfile);
-    if (refusal) {
-      if (!detectedRefusal) unmet.push(`${refusal} No device write is allowed.`);
-    } else if (!targetHardwareAccepted(targetProfile)) unmet.push(`${hardwareAcceptanceError(targetProfile)}, so no device write is allowed.`);
+  if (targetProfile && !targetHardwareAccepted(targetProfile)) {
+    unmet.push(`${hardwareAcceptanceError(targetProfile)}, so no device write is allowed.`);
   }
   if (state.bundleReady && !state.bundleHardwareAccepted) {
     unmet.push("This build is not marked hardware-accepted, so no device write is allowed.");
   }
-  if (state.bundleReady && state.installProtocol !== DIRECT_PROTOCOL) {
+  const postFastboot = isPostFastbootInstaller(detectedProfile ?? targetProfile);
+  if (state.bundleReady && postFastboot && !state.fastbootBootImage) {
+    unmet.push("The verified build has no boot image for the fastboot boot-slot install.");
+  }
+  if (state.bundleReady && !postFastboot && state.installProtocol !== DIRECT_PROTOCOL) {
     unmet.push("This release does not publish direct-userdata protocol v2 metadata, which the browser install requires.");
   }
   const amonet = amonetRequirement();
@@ -2707,15 +2719,11 @@ export async function loadPayload(file) {
 // Protocol, hardware-acceptance and same-device recovery checks remain separate.
 function installReadinessReason() {
   if (!state.identity) return "query the device in fastboot first";
-  // The route belongs to the profile the device reported, not to a target that
-  // may never be resolved: targetForBoard refuses a CLI-only board outright, so
-  // waiting for state.target would answer with a download or board-mismatch
-  // message after the download gate instead of the command-line route.
-  const detectedRefusal = webInstallerRefusal(state.identity.profile);
-  if (detectedRefusal) return detectedRefusal;
   const assessment = assessIdentity(state.identity, undefined,
     { selectedBoard: state.target?.board ?? state.bundleBoard ?? null });
   if (assessment.findings.length) return assessment.findings[0];
+  const pinRefusal = kaeruVersionRefusal(state.identity.profile, state.identity.kaeruVersion);
+  if (pinRefusal) return pinRefusal;
   if (!state.release || !state.bundleReady) return "download and verify the complete published build first";
   const board = state.identity.profile.board;
   if ((state.target?.board ?? state.bundleBoard) !== board || state.bundleBoard !== board) {
@@ -2724,12 +2732,12 @@ function installReadinessReason() {
   // Selection already drops unaccepted boards, so this can only fire if state
   // was assembled outside the normal flow; it still refuses to install.
   const targetProfile = state.target ? profileForBoard(state.target.board) : null;
-  if (targetProfile) {
-    const refusal = webInstallerRefusal(targetProfile);
-    if (refusal) return refusal;
-    if (!targetHardwareAccepted(targetProfile)) return hardwareAcceptanceError(targetProfile);
-  }
+  if (targetProfile && !targetHardwareAccepted(targetProfile)) return hardwareAcceptanceError(targetProfile);
   if (!state.bundleHardwareAccepted) return "this build is not marked hardware-accepted";
+  if (isPostFastbootInstaller(state.identity.profile)) {
+    if (!state.fastbootBootImage) return "the verified build has no boot image for the fastboot boot-slot install";
+    return null;
+  }
   if (state.installProtocol !== DIRECT_PROTOCOL) return "this release does not publish direct-userdata protocol v2 metadata";
   return null;
 }
@@ -2765,19 +2773,15 @@ export function refreshControls() {
   const blocked = installReadinessReason();
   dom.buttons.run.disabled = busy || blocked !== null;
   const readiness = document.getElementById("install-readiness");
+  const postFastboot = isPostFastbootInstaller(profileForBoard(state.target?.board ?? state.bundleBoard));
   if (readiness) readiness.textContent = running ? "Install in progress." : state.fetchingBundle
     ? "Downloading and verifying the selected build." : blocked ? `Install blocked: ${blocked}.`
-      : "Published build verified for this device. Recovery is checked before any install write.";
+      : postFastboot ? "Published build verified for this device. Boot slots are flashed over fastboot; no recovery or userdata write."
+        : "Published build verified for this device. Recovery is checked before any install write.";
   renderPrerequisites();
   if (state.identity) renderDevicePanel(state.identity, assessIdentity(state.identity, undefined,
     { selectedBoard: state.target?.board ?? state.bundleBoard ?? null }));
-  if (dom.buttons.download) {
-    // The download is the first write-shaped affordance for a CLI-only device:
-    // stop it here as well as in installReadinessReason, so a recognised Lidar
-    // never fetches a browser bundle it cannot install.
-    dom.buttons.download.disabled = busy || !state.release || !state.board
-      || Boolean(webInstallerRefusal(state.identity?.profile));
-  }
+  if (dom.buttons.download) dom.buttons.download.disabled = busy || !state.release || !state.board;
   dom.buttons.dryRun.disabled = running;
   dom.buttons.verifyBundle.disabled = running;
   dom.bundleInput.disabled = running;
@@ -2954,6 +2958,31 @@ export async function runInstall({ dryRun = false, recovery = {} } = {}) {
     if (!state.bundleReady) throw new StageError("release", "the complete release bundle and recovery ZIP must be verified before unlock");
     if (state.bundleBoard !== profile.board) throw new StageError("release", "release board mismatch in verified build metadata");
     if (state.bundleHardwareAccepted !== true) throw new StageError("release", "build metadata has no hardware-accepted board; refusing device writes");
+    if (isPostFastbootInstaller(profile)) {
+      // The Lidar route is a post-fastboot install: the chain and its BOOT0
+      // backup are already done by the CLI, so this page flashes only the boot
+      // slots and never reaches unlock, recovery or userdata.
+      if (!state.fastbootBootImage) throw new StageError("release", "the verified build has no boot image for the fastboot boot-slot install");
+      currentStage("finalize");
+      const plan = buildBootSlotPlan({
+        profile,
+        target: state.target ?? { board: state.bundleBoard },
+        identity: state.identity,
+        bootImage: state.fastbootBootImage,
+      });
+      terminal.info(`fastboot boot-slot install: ${plan.writes.map((write) => write.partition).join(", ")}; no boot-chain write`);
+      const flashed = await flashBootSlots({
+        client: state.fastboot.client,
+        plan,
+        profile,
+        bootImage: state.fastbootBootImage,
+        terminal,
+      });
+      state.stageProgress.finalize = "done";
+      state.stageProgress.verify = "done";
+      terminal.ok(`flashed ${flashed.written.join(", ")}; boot the Echo to use the new slots`);
+      return;
+    }
     // Refuse an old or protocol-less bundle BEFORE unlock or any device mutation.
     // There is deliberately no legacy /cache bulk-staging fallback.
     if (state.installProtocol !== DIRECT_PROTOCOL) {

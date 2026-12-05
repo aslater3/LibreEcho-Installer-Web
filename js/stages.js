@@ -22,7 +22,7 @@
 import { Sha256, sha256Blob, sha256Bytes } from "./sha256.js";
 import { parseSums, fetchSums, releaseAssetUrl, releasePageUrl, assetPrefix } from "./release.js";
 import { maskSerial, describeUsbDevice } from "./device.js";
-import { profileForProduct, payloadForProfile, requiresConvertedFastboot, supportedProductNames } from "./profiles.js";
+import { profileForProduct, payloadForProfile, requiresConvertedFastboot, isPostFastbootInstaller, kaeruVersionRefusal, supportedProductNames } from "./profiles.js";
 import { openFastboot, openAdb } from "./transports.js";
 
 export const STAGES = [
@@ -251,9 +251,9 @@ export async function readFastbootIdentity(client, terminal) {
   // already converted, which is the pin gate for a target with no Amonet stage.
   const partitionSizes = {};
   let kaeruVersion = "";
-  if (requiresConvertedFastboot(profile)) {
+  if (isPostFastbootInstaller(profile)) {
     kaeruVersion = (await read("kaeru-version")).trim();
-    for (const name of ["userdata", ...(profile.bootSlots ?? [])]) {
+    for (const name of profile.bootSlots ?? []) {
       partitionSizes[name] = (await read(`partition-size:${name}`)).trim();
     }
   }
@@ -275,7 +275,7 @@ export async function readFastbootIdentity(client, terminal) {
   terminal?.line(`unlock_status:  ${unlockStatus || "not reported"}`);
   terminal?.line(`lk_build_desc:  ${lkBuild || "not reported"}`);
   terminal?.line(`pl_build_desc:  ${plBuild || "not reported"}`);
-  if (requiresConvertedFastboot(profile)) terminal?.line(`kaeru-version:  ${kaeruVersion || "not reported"}`);
+  if (isPostFastbootInstaller(profile)) terminal?.line(`kaeru-version:  ${kaeruVersion || "not reported"}`);
   terminal?.line(`secure:         ${secure || "not reported"}`);
   terminal?.line(`rpmb_state:     ${rpmbState || "not reported"}`);
   terminal?.line(`max-download:   ${maxDownload || "not reported"}`);
@@ -314,25 +314,9 @@ export function assessIdentity(identity, terminal, { selectedBoard = null } = {}
     );
   } else {
     terminal?.ok(`recognised target: ${identity.profile.marketing} (${identity.profile.board})`);
-    if (requiresConvertedFastboot(identity.profile) && !String(identity.kaeruVersion ?? "").trim()) {
-      // The pin gate for a target with no Amonet stage: the device itself must
-      // name its Kaeru build. Without it there is nothing to verify and nothing
-      // this installer is allowed to write, so fail closed rather than offer an
-      // unlock or boot-chain write the target does not have.
-      findings.push(
-        `fastboot product ${identity.product || "(empty)"} did not report a Kaeru build (kaeru-version); `
-        + `the installer only accepts an already-converted ${identity.profile.marketing} and never flashes a boot chain`,
-      );
-    }
-    if (requiresConvertedFastboot(identity.profile)) {
-      const expectedSectors = identity.profile.userdataContractSectors?.[0] ?? null;
-      const reportedBytes = parseFastbootBytes(identity.partitionSizes?.userdata);
-      if (expectedSectors && reportedBytes !== expectedSectors * 512) {
-        findings.push(
-          `partition-size:userdata is ${identity.partitionSizes?.userdata || "(not reported)"}; `
-          + `the ${identity.profile.board} contract is ${expectedSectors} sectors (${expectedSectors * 512} bytes)`,
-        );
-      }
+    const pinRefusal = kaeruVersionRefusal(identity.profile, identity.kaeruVersion);
+    if (pinRefusal) findings.push(pinRefusal);
+    if (isPostFastbootInstaller(identity.profile)) {
       for (const slot of identity.profile.bootSlots ?? []) {
         const size = parseFastbootBytes(identity.partitionSizes?.[slot]);
         if (!Number.isSafeInteger(size) || size <= 0) {
@@ -354,6 +338,109 @@ export function assessIdentity(identity, terminal, { selectedBoard = null } = {}
     findings.push("unlock_status was not a recognised true/false value; refusing an unlock write");
   }
   return { unlocked, findings };
+}
+
+// ---------------------------------------------------------------------------
+// Post-fastboot install plan (Lidar)
+// ---------------------------------------------------------------------------
+
+const BOOT_SLOT_PARTITION = /^boot_[ab]$/;
+
+/**
+ * The writes a post-fastboot install may make: one flash per declared boot
+ * slot, with the verified boot image's digest and size. Every gate that can
+ * refuse is checked here, before a plan exists, so the executor has nothing to
+ * decide.
+ */
+export function buildBootSlotPlan({ profile, target, identity, bootImage } = {}) {
+  if (!profile || !isPostFastbootInstaller(profile)) {
+    throw new StageError("identity", "this target has no fastboot boot-slot install route");
+  }
+  if (profile.hardwareAccepted !== true) {
+    throw new StageError("identity", `${profile.marketing} has not completed hardware acceptance, so it is not offered by this installer`);
+  }
+  if (target?.board !== profile.board) {
+    throw new StageError("identity", `the selected build targets ${target?.board ?? "(none)"}, not ${profile.board}`);
+  }
+  if (identity?.profile?.board !== profile.board
+      || String(identity.product ?? "").trim().toUpperCase() !== profile.product) {
+    throw new StageError("identity", `the connected product is not a ${profile.marketing}`);
+  }
+  const pinRefusal = kaeruVersionRefusal(profile, identity.kaeruVersion);
+  if (pinRefusal) throw new StageError("identity", pinRefusal);
+  const bytes = bootImage?.bytes;
+  if (!(bytes instanceof Uint8Array) || bytes.length === 0) {
+    throw new StageError("release", "the verified boot image is missing");
+  }
+  if (typeof bootImage.sha256 !== "string" || !/^[0-9a-f]{64}$/i.test(bootImage.sha256)) {
+    throw new StageError("release", "the verified boot image has no sha256");
+  }
+  const slots = [...new Set(profile.bootSlots ?? [])];
+  if (slots.length === 0 || slots.some((slot) => !BOOT_SLOT_PARTITION.test(slot))) {
+    throw new StageError("identity", `${profile.board} declares no valid boot slots`);
+  }
+  const writes = slots.map((slot) => {
+    const size = parseFastbootBytes(identity.partitionSizes?.[slot]);
+    if (!Number.isSafeInteger(size) || size < bytes.length) {
+      throw new StageError("identity", `partition-size:${slot} is ${identity.partitionSizes?.[slot] || "(not reported)"}; the ${bytes.length}-byte boot image does not fit`);
+    }
+    return { partition: slot, sha256: bootImage.sha256.toLowerCase(), bytes: bytes.length };
+  });
+  return { target: profile.board, writes };
+}
+
+/**
+ * Refuse a plan that names any partition outside the target's boot slots, has a
+ * duplicate slot, or misses one. The flash executor calls this even when the
+ * plan was built locally, so a tampered or future caller cannot turn it into a
+ * boot-chain write.
+ */
+export function assertBootSlotPlan(plan, profile) {
+  if (!profile || !isPostFastbootInstaller(profile)) {
+    throw new StageError("install", "this target has no fastboot boot-slot install route");
+  }
+  if (plan?.target !== profile.board) {
+    throw new StageError("install", `refusing a ${plan?.target ?? "(none)"} plan on ${profile.board}`);
+  }
+  const allowed = [...new Set(profile.bootSlots ?? [])];
+  if (allowed.length === 0) throw new StageError("install", `${profile.board} declares no boot slots`);
+  if (!Array.isArray(plan.writes) || plan.writes.length !== allowed.length) {
+    throw new StageError("install", `the ${profile.board} plan must write exactly ${allowed.join(", ")}`);
+  }
+  const seen = new Set();
+  for (const write of plan.writes) {
+    const partition = write?.partition;
+    if (typeof partition !== "string" || !BOOT_SLOT_PARTITION.test(partition) || !allowed.includes(partition)) {
+      throw new StageError("install", `refusing a write outside the ${profile.board} boot slots: ${partition ?? "(none)"}`);
+    }
+    if (seen.has(partition)) throw new StageError("install", `the plan writes ${partition} twice`);
+    seen.add(partition);
+  }
+  if (plan.writes.map((write) => write.partition).join(",") !== allowed.join(",")) {
+    throw new StageError("install", `the ${profile.board} plan must write the boot slots in order`);
+  }
+}
+
+/** Flash the plan's boot slots. No other fastboot write command exists here. */
+export async function flashBootSlots({ client, plan, profile, bootImage, terminal } = {}) {
+  assertBootSlotPlan(plan, profile);
+  const bytes = bootImage?.bytes;
+  if (!(bytes instanceof Uint8Array) || bytes.length === 0) {
+    throw new StageError("release", "the verified boot image is missing");
+  }
+  const written = [];
+  for (const write of plan.writes) {
+    if (write.bytes !== bytes.length || write.sha256 !== String(bootImage.sha256).toLowerCase()) {
+      throw new StageError("install", "the boot image changed after the plan was built");
+    }
+    terminal?.line(`flash ${write.partition}: ${bytes.length} bytes`);
+    await client.flash(write.partition, bytes, {
+      onProgress: (sent, total) => terminal?.progress(`flashing ${write.partition}`, sent / total, `${sent} / ${total} bytes`),
+    });
+    terminal?.endProgress();
+    written.push(write.partition);
+  }
+  return { written };
 }
 
 // ---------------------------------------------------------------------------
