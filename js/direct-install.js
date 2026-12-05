@@ -25,7 +25,7 @@ import { parseCacheFreeBytes, StageError, RecoveryStopped } from "./stages.js";
 import { readZipMember } from "./amonet.js";
 import { verifyEd25519Signature } from "./signature.js";
 import { PROTOCOL_DIRECT, profileForBoard, recoveryMembersForTarget } from "./targets.js";
-import { webInstallerRefusal } from "./profiles.js";
+import { commandLineRoute, isPostFastbootInstaller } from "./profiles.js";
 
 export const DIRECT_PROTOCOL = PROTOCOL_DIRECT;
 export const DIRECT_STATE_DIR = "/cache/libreecho-direct";
@@ -78,11 +78,12 @@ export function directPhaseCommand({ phase, dryRun = false, bundleManifestSha256
   }
   requireShellToken(target, "target");
   requireShellToken(release, "release");
-  // The stage plan is the browser's install route. A CLI-only target needs a
-  // host-side BOOT0 backup and restore drill before the first write, so refuse
-  // to build its plan here instead of letting it reach a recovery phase.
-  const refusal = webInstallerRefusal(profileForBoard(target));
-  if (refusal) throw new StageError("install", refusal);
+  // A post-fastboot target installs over fastboot and has no recovery phase.
+  // Refuse to build one here rather than letting it reach the TWRP helper.
+  const profile = profileForBoard(target);
+  if (isPostFastbootInstaller(profile)) {
+    throw new StageError("install", `${profile.marketing} installs its boot slots over fastboot, not through recovery (${commandLineRoute(profile)} is the chain route)`);
+  }
   const args = [
     `/sbin/sh ${helperPath}`,
     "--protocol 2",

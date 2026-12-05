@@ -1,9 +1,8 @@
-// A detected Lidar must be told its command-line route in both readiness gates.
+// Readiness for a post-fastboot Lidar.
 //
-// The profile is CLI-only, so targetForBoard refuses it and state.target stays
-// null. Readiness used to inspect only state.target, which left a recognised
-// Lidar with "download and verify first" or "release board mismatch" guidance
-// instead of the route the page promises. These tests drive the real page
+// The page must name the command-line route for a Lidar that is not on the
+// pinned Kaeru release, and report ready (no recovery check) when the build and
+// the pinned Kaeru fastboot are both verified. These tests drive the real page
 // module against a deterministic DOM: no USB, no chooser, no device writes.
 
 import test from 'node:test';
@@ -61,22 +60,19 @@ globalThis.localStorage = {
 
 const app = await import('./app.js');
 
-const LIDAR_CLI_REFUSAL = /command-line installer[\s\S]*run-one-shot\.sh "\$TAG" --target lidar --build-lidar-chain --accept-unaccepted-target/;
 const lidar = PROFILES.find((profile) => profile.id === 'lidar');
 const radar = PROFILES.find((profile) => profile.id === 'radar');
+const LIDAR_CLI_REFUSAL = /command-line installer[\s\S]*run-one-shot\.sh "\$TAG" --target lidar/;
 
-function lidarIdentity() {
+function lidarIdentity(overrides = {}) {
   return {
     product: 'LIDAR',
     unlockStatus: 'true',
-    profile: lidar,
+    profile: { ...lidar, hardwareAccepted: true },
     serialRaw: 'LIDAR-0001',
-    kaeruVersion: '2.0.0-abcdef',
-    partitionSizes: {
-      userdata: String(9647071 * 512),
-      boot_a: '16777216',
-      boot_b: '16777216',
-    },
+    kaeruVersion: '2.0.0-g8d24a1a',
+    partitionSizes: { boot_a: '16777216', boot_b: '16777216' },
+    ...overrides,
   };
 }
 
@@ -86,7 +82,7 @@ function blankPage(overrides = {}) {
     files: new Map(), payloadBytes: null, payloadName: '', fastboot: null, identity: null,
     deviceQueryEpoch: 0, adb: null, recoverySerial: null, kaeruHeader: null, receipts: [],
     bundleReady: false, bundleBoard: null, bundleHardwareAccepted: false, installProtocol: null,
-    running: false, abort: false, fetchingBundle: false, downloadedBundle: null,
+    fastbootBootImage: null, running: false, abort: false, fetchingBundle: false, downloadedBundle: null,
     recoveryWaiting: false, recoveryDeadline: null, recoveryAbort: null,
     recoveryGrantInFlight: false, recoveryOtherSerial: null, recoveryAlreadyGranted: false,
     recoverySession: null, recoveryAcceptedEpoch: 0, recoveryEpoch: 0,
@@ -97,85 +93,70 @@ function blankPage(overrides = {}) {
 const readinessText = () => elements.get('install-readiness').textContent;
 const prerequisiteText = () => elements.get('install-prereqs').children.map((node) => node.textContent).join('\n');
 
-test('a detected Lidar surfaces the command-line route before any target resolves', () => {
+function readyPage(identity) {
   blankPage({
-    identity: lidarIdentity(),
+    identity,
     board: 'lidar',
     release: { tag: 'lidar-build-abc123', assets: [], board: 'lidar' },
-    // Exactly the post-detection state: target resolution refused the board.
-    target: null,
-    bundleReady: false,
-  });
-  app.refreshControls();
-
-  assert.match(readinessText(), LIDAR_CLI_REFUSAL,
-    'the readiness line did not name the command-line installer');
-  assert.doesNotMatch(readinessText(), /download and verify/i,
-    'a recognised Lidar got generic download guidance');
-  assert.doesNotMatch(readinessText(), /release board mismatch/i,
-    'a recognised Lidar got generic board-mismatch guidance');
-  assert.equal(elements.get('btn-download').disabled, true,
-    'a recognised Lidar was offered the browser download');
-
-  const unmet = prerequisiteText();
-  assert.match(unmet, LIDAR_CLI_REFUSAL, 'the prerequisite list did not name the command-line installer');
-  assert.doesNotMatch(unmet, /Download and verify the complete published build/,
-    'the prerequisite list still demanded a browser download for a CLI-only target');
-  assert.doesNotMatch(unmet, /Release board mismatch/,
-    'the prerequisite list still reported a board mismatch for a CLI-only target');
-});
-
-test('the detected Lidar route holds even after a build is verified', () => {
-  blankPage({
-    identity: lidarIdentity(),
-    board: 'lidar',
-    release: { tag: 'lidar-build-abc123', assets: [], board: 'lidar' },
-    target: null,
+    target: { board: 'lidar', prefix: 'libreecho-lidar-build-abc123', hardwareAccepted: true },
     bundleReady: true,
     bundleBoard: 'lidar',
     bundleHardwareAccepted: true,
-    installProtocol: 2,
+    installProtocol: null,
+    fastbootBootImage: { name: 'libreecho-lidar-build-abc123-boot.img', bytes: new Uint8Array(16), sha256: 'a'.repeat(64) },
   });
-  app.refreshControls();
+}
 
-  assert.match(readinessText(), LIDAR_CLI_REFUSAL,
-    'a verified build let a CLI-only Lidar past the route gate');
+test('a verified Lidar on the pinned Kaeru release is ready without a recovery check', () => {
+  lidar.hardwareAccepted = true;
+  try {
+    readyPage(lidarIdentity());
+    app.refreshControls();
+    assert.doesNotMatch(readinessText(), /blocked/i, readinessText());
+    assert.doesNotMatch(readinessText(), /Recovery is checked/i);
+    assert.equal(prerequisiteText(), '');
+    assert.equal(elements.get('btn-download').disabled, false);
+  } finally {
+    lidar.hardwareAccepted = false;
+  }
 });
 
-test('an accepted existing target keeps its verified readiness', () => {
+test('a Lidar without Kaeru, or on a wrong Kaeru release, is refused with the CLI route', () => {
+  lidar.hardwareAccepted = true;
+  try {
+    for (const kaeruVersion of ['', '1.0.0-g8d24a1a']) {
+      readyPage(lidarIdentity({ kaeruVersion }));
+      app.refreshControls();
+      assert.match(readinessText(), LIDAR_CLI_REFUSAL, `kaeru-version ${kaeruVersion} was not refused`);
+      assert.match(prerequisiteText(), LIDAR_CLI_REFUSAL);
+    }
+  } finally {
+    lidar.hardwareAccepted = false;
+  }
+});
+
+test('an unaccepted Lidar is still refused, and an accepted Radar keeps its readiness', () => {
+  readyPage(lidarIdentity({ profile: lidar }));
+  app.refreshControls();
+  assert.match(readinessText(), /hardware acceptance/i);
+
   blankPage({
-    identity: {
-      product: 'RADAR',
-      unlockStatus: 'true',
-      profile: radar,
-      serialRaw: 'RADAR-0001',
-    },
+    identity: { product: 'RADAR', unlockStatus: 'true', profile: radar, serialRaw: 'RADAR-0001' },
     board: 'radar_puffin',
     release: { tag: 'radar-puffin-v0.14.0', assets: [], board: 'radar_puffin' },
-    target: { board: 'radar_puffin' },
+    target: { board: 'radar_puffin', hardwareAccepted: true },
     bundleReady: true,
     bundleBoard: 'radar_puffin',
     bundleHardwareAccepted: true,
     installProtocol: 2,
   });
   app.refreshControls();
-
-  assert.equal(readinessText(),
-    'Published build verified for this device. Recovery is checked before any install write.');
+  assert.equal(readinessText(), 'Published build verified for this device. Recovery is checked before any install write.');
   assert.equal(prerequisiteText(), '');
-  assert.equal(elements.get('btn-download').disabled, false,
-    'an accepted device lost its download affordance');
 });
 
-test('no identity is handled safely and the target still refuses a CLI-only board', () => {
-  blankPage({ identity: null, target: { board: 'lidar' } });
+test('no identity asks for the fastboot query', () => {
+  blankPage({ identity: null });
   assert.doesNotThrow(() => app.refreshControls());
   assert.equal(readinessText(), 'Install blocked: query the device in fastboot first.');
-
-  // Defence in depth: hand-assembled state with no identity still refuses the
-  // CLI-only target, so removing the detected-profile check cannot open a path.
-  blankPage({ identity: null, target: { board: 'lidar' } });
-  app.refreshControls();
-  assert.match(prerequisiteText(), LIDAR_CLI_REFUSAL,
-    'the target-only path stopped naming the command-line route');
 });

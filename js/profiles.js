@@ -40,12 +40,13 @@ export const PIN_RULE_AMONET_PAYLOAD = "amonet-payload";
 export const PIN_RULE_ALREADY_CONVERTED = "already-converted";
 
 /**
- * Where a target is installed from. `web` is this page; `cli-only` targets need
- * host tools the browser cannot run (a BOOT0 backup and a restore drill), so
- * the page names the command-line installer and never builds a plan for them.
+ * Where a target is installed from. `web` is the recovery one-shot flow;
+ * `fastboot-boot-slots` is the post-fastboot flow for a unit that already runs
+ * Kaeru: the page writes only the A/B boot slots and never touches the boot
+ * chain, so the chain install and its BOOT0 backup stay with the CLI.
  */
 export const INSTALLER_ROUTE_WEB = "web";
-export const INSTALLER_ROUTE_CLI_ONLY = "cli-only";
+export const INSTALLER_ROUTE_FASTBOOT = "fastboot-boot-slots";
 
 /** The pin gate a profile declares; absent means the Amonet fastbrick route. */
 export function pinRuleFor(profile) {
@@ -62,27 +63,59 @@ export function installerRouteFor(profile) {
   return profile?.installerRoute ?? INSTALLER_ROUTE_WEB;
 }
 
-/** True when only the command-line installer may install this target. */
-export function isCliOnlyInstaller(profile) {
-  return installerRouteFor(profile) === INSTALLER_ROUTE_CLI_ONLY;
+/** True when this page installs the target over fastboot into its boot slots. */
+export function isPostFastbootInstaller(profile) {
+  return installerRouteFor(profile) === INSTALLER_ROUTE_FASTBOOT;
 }
 
 /**
- * Why this page will not install a CLI-only target, or null when it may.
- * The pointer is part of the refusal: leaving the operator with a hidden board
- * and no route would be a dead end.
+ * The command-line route the page names when it cannot take a device. Kept
+ * flag-free: the CLI's own flags are its business, and naming an unmerged
+ * flag here would make the page lie about what that CLI accepts.
  */
-export function webInstallerRefusal(profile) {
-  if (!profile || !isCliOnlyInstaller(profile)) return null;
-  return `${profile.marketing} installs only with the LibreEcho command-line installer `
-    + '(`./run-one-shot.sh "$TAG" --target lidar --build-lidar-chain --accept-unaccepted-target`): '
-    + "the required BOOT0 backup and restore drill need host tools this page cannot run, "
-    + "so no browser install plan is built for it.";
+export function commandLineRoute(profile) {
+  return `./run-one-shot.sh "$TAG" --target ${profile?.board ?? "lidar"}`;
+}
+
+/**
+ * True when `kaeru-version` names the pinned Kaeru release. Kaeru reports
+ * `<major>.<minor>.<patch>-g<sha>`, so the pin names the release and any build
+ * suffix of that release is accepted; a different or missing release is not.
+ */
+export function kaeruVersionMatches(profile, version) {
+  const pin = String(profile?.kaeruVersion ?? "").trim();
+  const reported = String(version ?? "").trim();
+  if (!pin || !reported) return false;
+  return reported === pin || reported.startsWith(`${pin}-`) || reported.startsWith(`${pin}+`);
+}
+
+/**
+ * Why this page will not write to a post-fastboot target, or null when it may.
+ * The device must already run the pinned Kaeru build: the page has no chain
+ * writer, and an unrecognised chain has no proven boot-slot write path.
+ */
+export function kaeruVersionRefusal(profile, version) {
+  if (!profile || !isPostFastbootInstaller(profile)) return null;
+  if (kaeruVersionMatches(profile, version)) return null;
+  return `${profile.marketing} must already run Kaeru fastboot ${profile.kaeruVersion} `
+    + `(the unit reported kaeru-version ${String(version ?? "").trim() || "(none)"}). `
+    + `Install or repair the boot chain with the LibreEcho command-line installer (${commandLineRoute(profile)}); `
+    + "this page writes only the boot slots and never the preloader, BOOT0, BOOT1 or expdb.";
 }
 
 /** The fastboot products this installer recognises, for refusal messages. */
 export function supportedProductNames() {
   return PROFILES.map((profile) => profile.product).join(", ");
+}
+
+/**
+ * The products the recovery entry may identify. A post-fastboot target has no
+ * recovery install route, so it is not named there even though fastboot
+ * recognises it.
+ */
+export function recoveryProductNames() {
+  return PROFILES.filter((profile) => !isPostFastbootInstaller(profile))
+    .map((profile) => profile.product).join(", ");
 }
 
 export const PROFILES = [
@@ -147,40 +180,20 @@ export const PROFILES = [
     libreEcho: "requires a Lidar-targeted published build",
     // `release/targets/lidar.json` keeps the board hardware-unaccepted while
     // Lidar ships experimental, so the web installer must not offer or select
-    // it. Acceptance cannot lift the CLI-only route below: the backup and
-    // restore drill always need host tools.
+    // it. Once accepted, this page installs only after Kaeru fastboot.
     hardwareAccepted: false,
-    installerRoute: INSTALLER_ROUTE_CLI_ONLY,
-    // Contract: LIDAR fastboot product, hw profile lidar@1, userdata 9647071
-    // sectors, boot_a/boot_b readback, already-converted pin rule, and an
-    // arm64 libreecho-ota-v3 plan.
+    installerRoute: INSTALLER_ROUTE_FASTBOOT,
+    // The Kaeru release this page trusts. Kaeru reports
+    // `2.0.0-g<sha>`; a unit on any other release has no proven boot-slot
+    // write path here, so it gets the command-line route instead.
+    kaeruVersion: "2.0.0",
     // Lidar is already Kaeru fastboot, so it declares no archive, lkBuildMap or
     // fallbackPayload: there is no Amonet payload to pin or send, and the
-    // identity gate refuses a LIDAR product that cannot name a Kaeru build.
+    // identity gate refuses a LIDAR product that cannot name its Kaeru build.
     pinRule: PIN_RULE_ALREADY_CONVERTED,
-    hwProfile: "lidar@1",
-    socId: "mt8167",
+    // The only partitions this page may write. The plan builder and the flash
+    // executor both read this list; a write anywhere else is refused.
     bootSlots: ["boot_a", "boot_b"],
-    otaPlan: {
-      schema: "libreecho-product-target-plan-v3",
-      format: "libreecho-ota-v3",
-      manifestVersion: 1,
-      board: "lidar",
-      soc: "mt8167",
-      architecture: "armv7",
-      kernelArch: "arm64",
-      imageProfile: "ota",
-      transactionType: "system",
-      serviceProfile: "production",
-      commitPolicy: "after-slot-confirm",
-      minimumUpdaterSchema: 3,
-      bootFilename: "boot.img",
-      bootSize: 16777216,
-      featureIds: ["airplay2", "tts", "wakeword", "stt", "assistant"],
-    },
-    // The reviewed Lidar GPT userdata size; the runtime rejects smaller sizes
-    // unless they match the legacy contract.
-    userdataContractSectors: [9647071],
   },
 ];
 
