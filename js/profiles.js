@@ -14,6 +14,107 @@ export const SUPPORTED_RELEASES = {
   tagPattern: /^radar-puffin-(v\d+\.\d+\.\d+)$/,
 };
 
+/**
+ * True when the board's target descriptor marks it `hardware_accepted`.
+ *
+ * This mirrors the product descriptor's boolean. The browser installer offers
+ * and selects only accepted boards: a board under hardware acceptance is not
+ * safe to flash from a page that cannot take responsibility for an unproven
+ * boot chain. An absent field is treated as not accepted, so a new profile
+ * must opt in explicitly and the gate cannot be lost by forgetting it.
+ */
+export function targetHardwareAccepted(profile) {
+  return profile?.hardwareAccepted === true;
+}
+
+/**
+ * How a target's boot chain is made writable. `amonet-payload` is the Radar and
+ * Biscuit route: a pinned community fastbrick is submitted to `brick`. Lidar is
+ * already converted to Kaeru fastboot, so it has no Amonet stage and one is
+ * never invented for it.
+ */
+export const PIN_RULE_AMONET_PAYLOAD = "amonet-payload";
+export const PIN_RULE_ALREADY_CONVERTED = "already-converted";
+
+/**
+ * Where a target is installed from. `web` is the recovery one-shot flow;
+ * `fastboot-boot-slots` is the post-fastboot flow for a unit that already runs
+ * Kaeru: the page writes only the A/B boot slots and never touches the boot
+ * chain, so the chain install and its BOOT0 backup stay with the CLI.
+ */
+export const INSTALLER_ROUTE_WEB = "web";
+export const INSTALLER_ROUTE_FASTBOOT = "fastboot-boot-slots";
+
+/** The pin gate a profile declares; absent means the Amonet fastbrick route. */
+export function pinRuleFor(profile) {
+  return profile?.pinRule ?? PIN_RULE_AMONET_PAYLOAD;
+}
+
+/** True when the target must already be Kaeru fastboot and takes no Amonet payload. */
+export function requiresConvertedFastboot(profile) {
+  return pinRuleFor(profile) === PIN_RULE_ALREADY_CONVERTED;
+}
+
+/** The installer route a profile declares; absent means this web installer. */
+export function installerRouteFor(profile) {
+  return profile?.installerRoute ?? INSTALLER_ROUTE_WEB;
+}
+
+/** True when this page installs the target over fastboot into its boot slots. */
+export function isPostFastbootInstaller(profile) {
+  return installerRouteFor(profile) === INSTALLER_ROUTE_FASTBOOT;
+}
+
+/**
+ * The command-line route the page names when it cannot take a device. Kept
+ * flag-free: the CLI's own flags are its business, and naming an unmerged
+ * flag here would make the page lie about what that CLI accepts.
+ */
+export function commandLineRoute(profile) {
+  return `./run-one-shot.sh "$TAG" --target ${profile?.board ?? "lidar"}`;
+}
+
+/**
+ * True when `kaeru-version` names the pinned Kaeru release. Kaeru reports
+ * `<major>.<minor>.<patch>-g<sha>`, so the pin names the release and any build
+ * suffix of that release is accepted; a different or missing release is not.
+ */
+export function kaeruVersionMatches(profile, version) {
+  const pin = String(profile?.kaeruVersion ?? "").trim();
+  const reported = String(version ?? "").trim();
+  if (!pin || !reported) return false;
+  return reported === pin || reported.startsWith(`${pin}-`) || reported.startsWith(`${pin}+`);
+}
+
+/**
+ * Why this page will not write to a post-fastboot target, or null when it may.
+ * The device must already run the pinned Kaeru build: the page has no chain
+ * writer, and an unrecognised chain has no proven boot-slot write path.
+ */
+export function kaeruVersionRefusal(profile, version) {
+  if (!profile || !isPostFastbootInstaller(profile)) return null;
+  if (kaeruVersionMatches(profile, version)) return null;
+  return `${profile.marketing} must already run Kaeru fastboot ${profile.kaeruVersion} `
+    + `(the unit reported kaeru-version ${String(version ?? "").trim() || "(none)"}). `
+    + `Install or repair the boot chain with the LibreEcho command-line installer (${commandLineRoute(profile)}); `
+    + "this page writes only the boot slots and never the preloader, BOOT0, BOOT1 or expdb.";
+}
+
+/** The fastboot products this installer recognises, for refusal messages. */
+export function supportedProductNames() {
+  return PROFILES.map((profile) => profile.product).join(", ");
+}
+
+/**
+ * The products the recovery entry may identify. A post-fastboot target has no
+ * recovery install route, so it is not named there even though fastboot
+ * recognises it.
+ */
+export function recoveryProductNames() {
+  return PROFILES.filter((profile) => !isPostFastbootInstaller(profile))
+    .map((profile) => profile.product).join(", ");
+}
+
 export const PROFILES = [
   {
     id: "radar",
@@ -23,6 +124,8 @@ export const PROFILES = [
     slug: "radar-puffin",
     soc: "MediaTek MT8163V",
     libreEcho: "reference platform",
+    hardwareAccepted: true,
+    installerRoute: INSTALLER_ROUTE_WEB,
     archive: { name: "amonet-radar-v1.0.0.zip", size: 58531162,
       sha256: "ecdb07bc05a508532e5ffed77121592d492b1a91572839e0f17545421f398f1a" },
     // Pinned community archives are fetched only from an operator-configured
@@ -51,6 +154,8 @@ export const PROFILES = [
     slug: "biscuit",
     soc: "MediaTek MT8163V",
     libreEcho: "requires a Biscuit-targeted published build",
+    hardwareAccepted: true,
+    installerRoute: INSTALLER_ROUTE_WEB,
     archive: { name: "amonet-biscuit-v2.0.0.zip", size: 55989416,
       sha256: "98297293701082bc7272efe077f941c56fc7b6e1f27ef6f2e93b6e4c6fc7b62d" },
     lkBuildMap: {
@@ -61,6 +166,31 @@ export const PROFILES = [
     fallbackPayload: { payload: "fastbrick.img", size: 114294816,
       sha256: "51947565f2ca1a7fc7c0cd4aa888c3e1bbaadb1b135454a720fff36bbeb2ff9e" },
     userdataContractSectors: [2137088, 2153472],
+  },
+  {
+    id: "lidar",
+    product: "LIDAR",
+    marketing: "Amazon Echo Plus 2nd Generation (2018)",
+    board: "lidar",
+    slug: "lidar",
+    soc: "MediaTek MT8167",
+    libreEcho: "requires a Lidar-targeted published build",
+    // `release/targets/lidar.json` keeps the board hardware-unaccepted while
+    // Lidar ships experimental, so the web installer must not offer or select
+    // it. Once accepted, this page installs only after Kaeru fastboot.
+    hardwareAccepted: false,
+    installerRoute: INSTALLER_ROUTE_FASTBOOT,
+    // The Kaeru release this page trusts. Kaeru reports
+    // `2.0.0-g<sha>`; a unit on any other release has no proven boot-slot
+    // write path here, so it gets the command-line route instead.
+    kaeruVersion: "2.0.0",
+    // Lidar is already Kaeru fastboot, so it declares no archive, lkBuildMap or
+    // fallbackPayload: there is no Amonet payload to pin or send, and the
+    // identity gate refuses a LIDAR product that cannot name its Kaeru build.
+    pinRule: PIN_RULE_ALREADY_CONVERTED,
+    // The only partitions this page may write. The plan builder and the flash
+    // executor both read this list; a write anywhere else is refused.
+    bootSlots: ["boot_a", "boot_b"],
   },
 ];
 
@@ -80,6 +210,10 @@ export function profileForProduct(product) {
  */
 export function payloadForProfile(profile, lkBuildDesc, { allowUnpinned = false } = {}) {
   if (!profile || !lkBuildDesc) return null;
+  // A converted target has no Amonet stage. No LK build, operator opt-in or
+  // declared default may select a payload for it, because sending one would
+  // write the boot chain this installer must never touch.
+  if (requiresConvertedFastboot(profile)) return null;
   const build = String(lkBuildDesc).trim();
   const exact = Object.hasOwn(profile.lkBuildMap, build) ? profile.lkBuildMap[build] : null;
   if (exact) return { ...exact, build, matched: "exact" };
@@ -104,7 +238,7 @@ export function isBuildDescription(value) {
 /** Recognises the fastbrick payload from a filename the operator supplied. */
 export function payloadNameCandidates(profile) {
   if (!profile) return [];
-  const names = Object.values(profile.lkBuildMap).map((entry) => entry.payload);
+  const names = Object.values(profile.lkBuildMap ?? {}).map((entry) => entry.payload);
   if (profile.fallbackPayload) names.push(profile.fallbackPayload.payload);
   return [...new Set(names)];
 }
