@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { PROFILES, payloadForProfile } from './profiles.js';
+import { PROFILES, payloadForProfile, supportedProductNames } from './profiles.js';
 import { assessIdentity, pushBundle, readFastbootIdentity, rebootAndWait, runRecoveryPhase, submitUnlockPayload, waitForRecovery } from './stages.js';
 import * as stages from './stages.js';
 import { reattachAdb } from './transports.js';
@@ -245,6 +245,15 @@ test('no selected build makes no build-vs-device claim at all', () => {
 });
 
 const quiet = { line() {}, info() {}, ok() {}, warn() {}, error() {}, command() {}, endProgress() {} };
+
+test('an unknown fastboot product is refused with every declared product name', () => {
+  const assessment = assessIdentity({ product: 'PINEAPPLE', profile: null, serialRaw: 'TEST' }, quiet);
+  const refusal = assessment.findings.find((finding) => /not a LibreEcho target/i.test(finding));
+  assert.ok(refusal, 'an unknown product was not refused');
+  for (const name of supportedProductNames().split(', ')) {
+    assert.ok(refusal.includes(name), `the refusal omitted ${name}: ${refusal}`);
+  }
+});
 
 test('rehearsal never sends a recovery command or creates a device flag', async () => {
   const commands = [];
