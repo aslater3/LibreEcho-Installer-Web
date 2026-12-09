@@ -22,7 +22,7 @@
 import { Sha256, sha256Blob, sha256Bytes } from "./sha256.js";
 import { parseSums, fetchSums, releaseAssetUrl, releasePageUrl, assetPrefix } from "./release.js";
 import { maskSerial, describeUsbDevice } from "./device.js";
-import { profileForProduct, payloadForProfile } from "./profiles.js";
+import { profileForProduct, payloadForProfile, supportedProductNames } from "./profiles.js";
 import { openFastboot, openAdb } from "./transports.js";
 
 export const STAGES = [
@@ -283,7 +283,7 @@ export function assessIdentity(identity, terminal, { selectedBoard = null } = {}
   if (!identity.serialRaw) findings.push("fastboot serialno is missing; cannot bind recovery to this device");
   if (!identity.profile) {
     findings.push(
-      `fastboot product ${identity.product || "(empty)"} is not a LibreEcho target. The installer only supports RADAR and BISCUIT.`,
+      `fastboot product ${identity.product || "(empty)"} is not a LibreEcho target. The installer only recognises ${supportedProductNames()}.`,
     );
   } else {
     terminal?.ok(`recognised target: ${identity.profile.marketing} (${identity.profile.board})`);
