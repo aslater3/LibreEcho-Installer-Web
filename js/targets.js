@@ -12,7 +12,15 @@
 // names a board owns. Missing or contradictory metadata throws; it never
 // guesses.
 
-import { PROFILES, normalBundleMembers, recoveryBundleMembers, targetHardwareAccepted } from "./profiles.js";
+import {
+  PROFILES,
+  normalBundleMembers,
+  recoveryBundleMembers,
+  targetHardwareAccepted,
+} from "./profiles.js";
+import { assetPrefix, isStableReleaseTag } from "./tags.js";
+
+export { isStableReleaseTag };
 
 export const COMBINED_SCHEMA = "libreecho-combined-release-v1";
 
@@ -155,11 +163,6 @@ export function parseTargetsJson(text) {
   return { release: data.release, targets };
 }
 
-/** A stable release tag (radar-puffin-vX.Y.Z) rather than a dev/nightly build. */
-export function isStableReleaseTag(tag) {
-  return /^radar-puffin-v\d+\.\d+\.\d+$/.test(String(tag ?? ""));
-}
-
 /**
  * The targets a release offers. A combined release is driven entirely by its
  * targets.json (its `release` must match the tag); a release without one offers
@@ -180,7 +183,7 @@ export function targetsForRelease({ tag, targetsJson = null } = {}) {
   const radar = profileForBoard("radar_puffin");
   return [{
     board: radar.board,
-    prefix: `libreecho-${tag}`,
+    prefix: assetPrefix(tag, radar.slug),
     slug: radar.slug,
     product: radar.product,
     profileId: radar.id,
