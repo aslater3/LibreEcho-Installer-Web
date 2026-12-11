@@ -24,7 +24,8 @@ import { sha256Blob, sha256Bytes } from "./sha256.js";
 import { parseCacheFreeBytes, StageError, RecoveryStopped } from "./stages.js";
 import { readZipMember } from "./amonet.js";
 import { verifyEd25519Signature } from "./signature.js";
-import { PROTOCOL_DIRECT, recoveryMembersForTarget } from "./targets.js";
+import { PROTOCOL_DIRECT, profileForBoard, recoveryMembersForTarget } from "./targets.js";
+import { commandLineRoute, isPostFastbootInstaller } from "./profiles.js";
 
 export const DIRECT_PROTOCOL = PROTOCOL_DIRECT;
 export const DIRECT_STATE_DIR = "/cache/libreecho-direct";
@@ -77,6 +78,12 @@ export function directPhaseCommand({ phase, dryRun = false, bundleManifestSha256
   }
   requireShellToken(target, "target");
   requireShellToken(release, "release");
+  // A post-fastboot target installs over fastboot and has no recovery phase.
+  // Refuse to build one here rather than letting it reach the TWRP helper.
+  const profile = profileForBoard(target);
+  if (isPostFastbootInstaller(profile)) {
+    throw new StageError("install", `${profile.marketing} installs its boot slots over fastboot, not through recovery (${commandLineRoute(profile)} is the chain route)`);
+  }
   const args = [
     `/sbin/sh ${helperPath}`,
     "--protocol 2",
