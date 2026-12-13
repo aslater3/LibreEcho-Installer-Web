@@ -35,6 +35,42 @@ interrupted upload is retried.
 Secrets (`R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`) are an
 R2 S3 credential scoped to object read/write on this bucket only.
 
+## Device OTA routing (Radar, Biscuit and Lidar)
+
+- Dev discovery: `/download/<slug>-dev-channel/release-pointer.txt` and
+  `release-pointer-v3.txt`, where `<slug>` is `radar-puffin`, `biscuit` or `lidar`.
+- Stable discovery: `/latest/download/<asset>`, including Lidar stable OTA assets.
+- Both discovery routes always fetch GitHub directly, bypass R2 and request
+  zero edge-cache TTL; successful responses use `Cache-Control: no-store`.
+- Tagged delivery: `/<tag>/<asset>` or `/download/<tag>/<asset>`. Lidar assets
+  keep their `libreecho-lidar-*` names under shared `radar-puffin-build-*` tags
+  (and the existing `radar-puffin-*` / `libreecho-*` tag schemes); there is no
+  `lidar-build-*` tag scheme. Asset names are never derived from the tag.
+- Tagged v3 manifests/signatures, feature payloads/runtime metadata and
+  target-specific `libreecho-lidar-*-SHA256SUMS` follow the same R2-first,
+  GitHub-fallback path as OTA tarballs. Successful tagged responses are cached
+  for one day. Missing assets and upstream errors are returned with `no-store`.
+- The Worker does not authenticate releases or verify signatures/checksums;
+  clients must perform their normal signed-manifest/hash verification.
+
+Run the isolated Worker route/cache tests (Node built-ins only):
+
+```bash
+node --test mirror/worker/test_worker.mjs
+```
+
+These execute the real Worker fetch handler with mocked GitHub/R2 transport;
+no network, bucket writes, deployment or hardware is involved. They are not
+proof that the corresponding Lidar release assets have been published.
+
+**Deployment gate:** this source change does not deploy the Worker. After
+review/merge, an authorized operator must explicitly deploy `libreecho-dl` and
+verify Lidar dev/v3 pointers, stable discovery and a signed Lidar candidate's
+manifest, feature and checksum URLs on `dl.libreecho.org`, including cache
+headers and client verification. Product owns publication and R2 sync workflow
+changes; Platform owns device-client verification. No release publication or
+hardware update is authorized by these host tests.
+
 ## Deploying the Worker
 
 ```bash
