@@ -22,7 +22,7 @@
 
 const DEFAULT_REPOSITORY = "aslater3/LibreEcho";
 const REPO = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
-const POINTER_TAG = /^(radar-puffin|biscuit)-dev-channel$/;
+const POINTER_TAG = /^(radar-puffin|biscuit|lidar)-dev-channel$/;
 const POINTER_NAME = /^release-pointer(-v3)?\.txt$/;
 // Old (radar-puffin-*) and product-neutral (libreecho-*) tags. Both stay mirrored;
 // asset names are unchanged and never derived from the tag.
