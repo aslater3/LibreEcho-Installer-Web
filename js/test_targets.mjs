@@ -64,6 +64,25 @@ test('offeredBoards drives what the UI shows for each layout', () => {
   assert.equal(targetsAssetName(f.tag), `libreecho-${f.tag}-targets.json`);
 });
 
+test('a board without hardware acceptance is not offered', () => {
+  assert.equal(profileForBoard('lidar').hardwareAccepted, false);
+  assert.deepEqual(installableBoards().map(board => board.board), ['radar_puffin', 'biscuit']);
+
+  const lidarRelease = { tag: 'lidar-build-abc', assets: [
+    { name: 'libreecho-lidar-build-abc-targets.json' },
+    { name: 'libreecho-lidar-build-abc-lidar-SHA256SUMS' },
+  ] };
+  assert.deepEqual(offeredBoards(lidarRelease), [], 'an unaccepted release board was offered');
+
+  const descriptor = JSON.stringify({ schema: COMBINED_SCHEMA, release: 'lidar-build-abc',
+    targets: [{ board: 'lidar', prefix: 'libreecho-lidar-build-abc' }] });
+  assert.deepEqual(targetsForRelease({ tag: 'lidar-build-abc', targetsJson: descriptor }), []);
+  assert.throws(() => targetForBoard({ tag: 'lidar-build-abc', board: 'lidar', targetsJson: descriptor }),
+    /hardware acceptance/i);
+  // Forcing the board without a descriptor is refused the same way.
+  assert.throws(() => targetForBoard({ tag: 'lidar-build-abc', board: 'lidar' }), /hardware acceptance/i);
+});
+
 test('a local board without hardware acceptance is hidden and refused until it is accepted', () => {
   const biscuit = profileForBoard('biscuit');
   const tag = 'biscuit-build-abc';
@@ -95,6 +114,27 @@ test('a release descriptor can refuse a board the local mirror accepts', () => {
   assert.throws(() => targetForBoard({ tag: f.tag, board: 'biscuit', targetsJson: text }), /hardware acceptance/i);
   assert.throws(() => parseTargetsJson(JSON.stringify({ ...data,
     targets: [{ ...biscuit, hardware_accepted: 'yes' }] })), /boolean/i);
+});
+
+test('an accepted Lidar is offered from its normal inventory', () => {
+  const lidar = profileForBoard('lidar');
+  const tag = 'lidar-build-abc';
+  const descriptor = JSON.stringify({ schema: COMBINED_SCHEMA, release: tag,
+    targets: [{ board: 'lidar', prefix: `libreecho-${tag}` }] });
+  const release = { tag, assets: [
+    { name: `libreecho-${tag}-targets.json` },
+    { name: `libreecho-${tag}-lidar-SHA256SUMS` },
+  ] };
+  lidar.hardwareAccepted = true;
+  try {
+    assert.ok(installableBoards().some(board => board.board === 'lidar'),
+      'an accepted Lidar did not appear in the device chooser');
+    assert.deepEqual(offeredBoards(release), ['lidar']);
+    assert.equal(targetForBoard({ tag, board: 'lidar', targetsJson: descriptor }).board, 'lidar');
+    assert.deepEqual(targetsForRelease({ tag, targetsJson: descriptor }).map(t => t.board), ['lidar']);
+  } finally {
+    lidar.hardwareAccepted = false;
+  }
 });
 
 test('combined listing without Dot recovery inventory does not offer Dot', () => {
